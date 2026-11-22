@@ -3,22 +3,70 @@
 #include <linux/fs.h>
 #include <linux/cdev.h>
 #include <linux/device.h>
+#include <linux/mutex.h>
 
-#define MYMOD_NAME   "mymod"     /* name in /proc/devices and /sys/class */
-#define MYMOD_DEVICE "mymod0"    /* name of the file in /dev */
+#define MYMOD_NAME   "mymod"
+#define MYMOD_DEVICE "mymod0"
 
-static dev_t mymod_dev;          /* major + minor, allocated dynamically */
-static struct cdev mymod_cdev;   /* statically allocated cdev */
+struct mymod_stats {
+	unsigned long opens;     /* total successful opens */
+	unsigned long releases;  /* total releases (closes) */
+	unsigned long active;    /* currently open */
+};
+
+/* The device's private data */
+struct mymod_data {
+	struct cdev cdev;            /* embedded cdev, statically allocated */
+	struct mutex lock;           /* protects stats */
+	struct mymod_stats stats;
+};
+
+static dev_t mymod_dev;
 static struct class *mymod_class;
 static struct device *mymod_device;
+static struct mymod_data mymod_data;
+
+static int mymod_open(struct inode *inode, struct file *filp)
+{
+	struct mymod_data *data = container_of(inode->i_cdev, struct mymod_data, cdev);
+
+	filp->private_data = data;   /* used by all other file operations */
+
+	mutex_lock(&data->lock);
+	data->stats.opens++;
+	data->stats.active++;
+	printk(KERN_ALERT "mymod: open    (opens=%lu, releases=%lu, active=%lu)\n",
+	       data->stats.opens, data->stats.releases, data->stats.active);
+	mutex_unlock(&data->lock);
+
+	return 0;
+}
+
+static int mymod_release(struct inode *inode, struct file *filp)
+{
+	struct mymod_data *data = filp->private_data;
+
+	mutex_lock(&data->lock);
+	data->stats.releases++;
+	data->stats.active--;
+	printk(KERN_ALERT "mymod: release (opens=%lu, releases=%lu, active=%lu)\n",
+	       data->stats.opens, data->stats.releases, data->stats.active);
+	mutex_unlock(&data->lock);
+
+	return 0;
+}
 
 static const struct file_operations mymod_fops = {
-	.owner = THIS_MODULE,
+	.owner   = THIS_MODULE,
+	.open    = mymod_open,
+	.release = mymod_release,
 };
 
 static int __init mymod_init(void)
 {
 	int ret;
+
+	mutex_init(&mymod_data.lock);
 
 	ret = alloc_chrdev_region(&mymod_dev, 0, 1, MYMOD_NAME);
 	if (ret < 0) {
@@ -26,10 +74,10 @@ static int __init mymod_init(void)
 		return ret;
 	}
 
-	cdev_init(&mymod_cdev, &mymod_fops);
-	mymod_cdev.owner = THIS_MODULE;
+	cdev_init(&mymod_data.cdev, &mymod_fops);
+	mymod_data.cdev.owner = THIS_MODULE;
 
-	ret = cdev_add(&mymod_cdev, mymod_dev, 1);
+	ret = cdev_add(&mymod_data.cdev, mymod_dev, 1);
 	if (ret < 0) {
 		printk(KERN_ALERT "mymod: cdev_add failed (%d)\n", ret);
 		goto err_region;
@@ -56,7 +104,7 @@ static int __init mymod_init(void)
 err_class:
 	class_destroy(mymod_class);
 err_cdev:
-	cdev_del(&mymod_cdev);
+	cdev_del(&mymod_data.cdev);
 err_region:
 	unregister_chrdev_region(mymod_dev, 1);
 	return ret;
@@ -66,9 +114,10 @@ static void __exit mymod_exit(void)
 {
 	device_destroy(mymod_class, mymod_dev);
 	class_destroy(mymod_class);
-	cdev_del(&mymod_cdev);
+	cdev_del(&mymod_data.cdev);
 	unregister_chrdev_region(mymod_dev, 1);
-	printk(KERN_ALERT "mymod: unregistered\n");
+	printk(KERN_ALERT "mymod: unregistered (total opens=%lu, releases=%lu)\n",
+	       mymod_data.stats.opens, mymod_data.stats.releases);
 }
 
 module_init(mymod_init);
