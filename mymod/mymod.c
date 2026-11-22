@@ -5,6 +5,8 @@
 #include <linux/device.h>
 #include <linux/mutex.h>
 #include <linux/uaccess.h>
+#include <linux/string.h>
+#include "mymod_ioctl.h"
 
 #define MYMOD_NAME     "mymod"
 #define MYMOD_DEVICE   "mymod0"
@@ -158,13 +160,54 @@ out:
 	return newpos;
 }
 
+static long mymod_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+	struct mymod_data *data = filp->private_data;
+	struct mymod_ioctl_stats st;
+
+	if (_IOC_TYPE(cmd) != MYMOD_IOC_MAGIC)    /* not one of our commands */
+		return -ENOTTY;
+
+	switch (cmd) {
+	case MYMOD_IOC_GET_STATS:
+		memset(&st, 0, sizeof(st));
+		mutex_lock(&data->lock);
+		st.opens         = data->stats.opens;
+		st.releases      = data->stats.releases;
+		st.active        = data->stats.active;
+		st.bytes_read    = data->stats.bytes_read;
+		st.bytes_written = data->stats.bytes_written;
+		mutex_unlock(&data->lock);
+
+		if (copy_to_user((void __user *)arg, &st, sizeof(st)))
+			return -EFAULT;
+		printk(KERN_ALERT "mymod: ioctl GET_STATS\n");
+		return 0;
+
+	case MYMOD_IOC_CLEAR_STATS:
+		mutex_lock(&data->lock);
+		data->stats.opens         = 0;
+		data->stats.releases      = 0;
+		data->stats.bytes_read    = 0;
+		data->stats.bytes_written = 0;
+		/* "active" is current state, not a statistic: keep it */
+		mutex_unlock(&data->lock);
+		printk(KERN_ALERT "mymod: ioctl CLEAR_STATS\n");
+		return 0;
+
+	default:
+		return -ENOTTY;
+	}
+}
+
 static const struct file_operations mymod_fops = {
-	.owner   = THIS_MODULE,
-	.open    = mymod_open,
-	.release = mymod_release,
-	.read    = mymod_read,
-	.write   = mymod_write,
-	.llseek  = mymod_llseek,
+	.owner          = THIS_MODULE,
+	.open           = mymod_open,
+	.release        = mymod_release,
+	.read           = mymod_read,
+	.write          = mymod_write,
+	.llseek         = mymod_llseek,
+	.unlocked_ioctl = mymod_ioctl,
 };
 
 static int __init mymod_init(void)
