@@ -1,0 +1,9 @@
+};
+/ {
+	mynode {
+		compatible = "logtel,mynode";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		my-bool-prop;
+	};
+};
